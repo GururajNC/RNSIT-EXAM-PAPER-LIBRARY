@@ -146,7 +146,14 @@ npm install --prefix backend
 
 ### 2. Set the environment variables
 
-Never commit real keys or passwords.
+Copy the example files, then fill in your own values:
+
+```bash
+cp backend/.env.example backend/.env
+cp frontend/.env.example frontend/.env
+```
+
+Both `.env` files are ignored by git. Never commit real keys or passwords.
 
 **`backend/.env`**
 
