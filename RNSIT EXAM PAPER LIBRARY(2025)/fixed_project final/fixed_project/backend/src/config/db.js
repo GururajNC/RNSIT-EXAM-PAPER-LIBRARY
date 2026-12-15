@@ -1,14 +1,9 @@
 import mongoose from 'mongoose';
+import { MONGODB_URI } from './env.js';
 
 export const connectDB = async () => {
-  const uri = process.env.MONGODB_URI || 'mongodb://127.0.0.1:27017/exam-library';
-
-  if (!uri) {
-    throw new Error('Missing MongoDB connection string');
-  }
-
   try {
-    await mongoose.connect(uri, {
+    await mongoose.connect(MONGODB_URI, {
       serverSelectionTimeoutMS: 10000
     });
     console.log('MongoDB connected');

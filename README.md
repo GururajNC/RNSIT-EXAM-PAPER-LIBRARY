@@ -4,7 +4,7 @@ A web app where RNSIT students and staff share question papers, internal assessm
 
 ## Features
 
-- **Shared library:** upload question papers, internal assessments (PDF) and notes (PDF, PPT, PPTX), up to 25 MB each.
+- **Shared library:** upload question papers, internal assessments (PDF) and notes (PDF, PPT, PPTX), up to 15 MB each.
 - **Search and filter:** by type, department, semester, subject code, year, IA number, module, or your own uploads.
 - **Duplicate check:** warns you if a matching paper is already in the library.
 - **Solve a paper:** generates step-by-step answers, with diagrams, for every question in a paper.
@@ -22,8 +22,8 @@ A web app where RNSIT students and staff share question papers, internal assessm
 | Backend | Node.js, Express 4, Mongoose 8, Multer |
 | Database | MongoDB (uploaded files are stored in it too) |
 | Auth | JWT in an HTTP-only cookie, bcrypt, Google Identity Services |
-| AI | Google Gemini (`gemini-2.5-flash-lite`) |
-| Email | Nodemailer with Gmail |
+| AI | Google Gemini (`gemini-3.1-flash-lite` by default) |
+| Email | Gmail (Nodemailer) or the Brevo API |
 
 ## Architecture
 
@@ -46,7 +46,7 @@ flowchart LR
 
     DB[("MongoDB<br/>users, papers, files")]
     GEM["Google Gemini API"]
-    MAIL["Gmail SMTP"]
+    MAIL["Gmail or Brevo"]
     GID["Google Identity"]
 
     U --> UI
@@ -90,7 +90,7 @@ sequenceDiagram
     participant F as React app
     participant B as Express API
     participant D as MongoDB
-    participant M as Gmail
+    participant M as Email service
 
     S->>F: Name, RNSIT email, password
     F->>B: POST /api/auth/signup-init
@@ -112,7 +112,8 @@ fixed_project/
 ├── backend/
 │   └── src/
 │       ├── index.js        # Express entry point
-│       ├── config/         # MongoDB connection
+│       ├── config/         # Environment settings, MongoDB connection
+│       ├── middleware/     # Login checks, rate limits
 │       ├── models/         # User, TempUser, Document, ResetRequest
 │       ├── routes/         # auth, documents, users, ai, reset
 │       └── utils/          # Email, Gemini and file helpers
@@ -166,8 +167,11 @@ Both `.env` files are ignored by git. Never commit real keys or passwords.
 | `ADMIN_EMAIL` | Admin login email |
 | `ADMIN_PASSWORD` | Admin login password |
 | `GEMINI_API_KEY` | Gemini API key |
+| `GEMINI_MODEL` | Optional, Gemini model to use |
 | `EMAIL_USER` | Gmail address that sends the emails |
 | `EMAIL_PASS` | App Password for that Gmail account |
+| `BREVO_API_KEY` | Optional, sends email through Brevo instead of Gmail |
+| `EMAIL_FROM` | Sender address verified in Brevo |
 | `GOOGLE_CLIENT_ID` | Google OAuth client ID, same as the frontend one |
 
 **`frontend/.env`**
@@ -206,7 +210,7 @@ Open <http://localhost:5173>.
 
 ## API overview
 
-All routes start with `/api`.
+All routes start with `/api`. Document, AI and change-password routes need a login, and user routes need the admin login.
 
 | Method | Route | Purpose |
 |---|---|---|
@@ -224,7 +228,7 @@ All routes start with `/api`.
 | POST | `/documents` | Upload a document |
 | POST | `/documents/check-duplicate` | Check for an existing match |
 | GET | `/documents/:id/file` | View or download a file |
-| DELETE | `/documents/:id` | Delete a document |
+| DELETE | `/documents/:id` | Delete a document (uploader or admin) |
 | GET | `/users` | List users |
 | DELETE | `/users/:id` | Delete a user |
 | POST | `/ai/solve` | Solve one paper |
@@ -232,10 +236,35 @@ All routes start with `/api`.
 | POST | `/ai/repeats` | Find repeated questions |
 | POST | `/ai/solutions` | Answer a list of questions |
 
+## Deployment
+
+In production one service runs everything: Express serves the built React app and the API from the same address.
+
+```mermaid
+flowchart LR
+    B([Browser]) -- HTTPS --> R["Render web service<br/>Express + built React app"]
+    R --> A[("MongoDB Atlas")]
+    R --> G["Gemini API"]
+    R --> E["Brevo email API"]
+```
+
+`render.yaml` describes the service for [Render](https://render.com).
+
+1. **Database:** create a free cluster on [MongoDB Atlas](https://www.mongodb.com/atlas), add a database user, and allow access from `0.0.0.0/0`, because Render's free plan has no fixed IP address. Copy the connection string and add the database name: `...mongodb.net/exam-library`.
+2. **Email:** create a [Brevo](https://www.brevo.com) account, verify a sender address and create an API key. Render's free plan blocks the SMTP ports that Gmail needs.
+3. **App:** in Render, choose **New > Blueprint**, select this repository and fill in the values it asks for. `JWT_SECRET` is generated for you.
+4. **Google sign-in:** in Google Cloud Console, add your Render URL to the OAuth client's authorised JavaScript origins.
+
+In production the app won't start if `MONGODB_URI`, `JWT_SECRET` or `ADMIN_PASSWORD` is missing.
+
+On a custom domain, also set `CLIENT_ORIGIN` to the full address, because password reset links use it.
+
 ## Scripts
 
 | Run from | Command | What it does |
 |---|---|---|
+| Repo root | `npm run build` | Install everything and build for production |
+| Repo root | `npm start` | Start the production server |
 | `fixed_project/` | `npm run dev` | Start the frontend dev server |
 | `fixed_project/` | `npm run build` | Build the frontend into `dist/` |
 | `fixed_project/` | `npm run preview` | Preview the production build |

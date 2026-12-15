@@ -4,7 +4,8 @@
   "description": "",
   "main": "index.js",
   "scripts": {
-    "test": "echo \"Error: no test specified\" && exit 1"
+    "build": "cd \"RNSIT EXAM PAPER LIBRARY(2025)/fixed_project final/fixed_project\" && npm ci --include=dev && npm run build && npm ci --omit=dev --prefix backend",
+    "start": "cd \"RNSIT EXAM PAPER LIBRARY(2025)/fixed_project final/fixed_project/backend\" && npm start"
   },
   "keywords": [],
   "author": "",

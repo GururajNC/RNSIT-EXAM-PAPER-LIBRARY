@@ -1,86 +1,57 @@
+import crypto from 'node:crypto';
 import express from 'express';
 import bcrypt from 'bcryptjs';
+import jwt from 'jsonwebtoken';
+import { OAuth2Client } from 'google-auth-library';
 import { User } from '../models/User.js';
+import { TempUser } from '../models/TempUser.js';
+import { sendOtpEmail } from '../utils/email.js';
+import { adminUser, requireAuth, sanitizeUser } from '../middleware/auth.js';
+import { authLimiter, plainBody } from '../middleware/security.js';
+import {
+  ADMIN_EMAIL,
+  ADMIN_PASSWORD,
+  GOOGLE_CLIENT_ID,
+  JWT_SECRET,
+  isProduction
+} from '../config/env.js';
 
 const router = express.Router();
+router.use(plainBody);
 
-const ADMIN_EMAIL = process.env.ADMIN_EMAIL || 'admin@rnsit.ac.in';
-const ADMIN_PASSWORD = process.env.ADMIN_PASSWORD || 'rnsit@2025';
 const RNSIT_EMAIL_REGEX = /^[a-zA-Z0-9._%+-]+@rnsit\.ac\.in$/;
 
-const sanitizeUser = (userDoc) => ({
-  id: userDoc._id.toString(),
-  name: userDoc.name,
-  email: userDoc.email,
-  role: userDoc.role
-});
-
-import { OAuth2Client } from 'google-auth-library';
-const client = new OAuth2Client(process.env.GOOGLE_CLIENT_ID);
+const client = new OAuth2Client(GOOGLE_CLIENT_ID);
 
 async function verifyGoogleToken(token) {
   try {
     const ticket = await client.verifyIdToken({
       idToken: token,
-      audience: process.env.GOOGLE_CLIENT_ID,
+      audience: GOOGLE_CLIENT_ID,
     });
     return ticket.getPayload();
   } catch (error) {
-    console.error('Error verifying Google token:', error);
+    console.error('Error verifying Google token:', error.message);
     return null;
   }
 }
 
-import jwt from 'jsonwebtoken';
-
-const JWT_SECRET = process.env.JWT_SECRET || 'rnsit-secret-key-change-me';
-
 const setTokenCookie = (res, token) => {
   res.cookie('token', token, {
     httpOnly: true,
-    secure: process.env.NODE_ENV === 'production',
+    secure: isProduction,
     sameSite: 'lax',
     maxAge: 7 * 24 * 60 * 60 * 1000 // 7 days
   });
 };
 
-router.post('/register', async (req, res) => {
-  try {
-    const { name, email, password } = req.body;
-
-    if (!name || !email || !password) {
-      return res.status(400).json({ message: 'Missing required fields' });
-    }
-
-    if (!RNSIT_EMAIL_REGEX.test(email)) {
-      return res.status(400).json({ message: 'Please use a valid @rnsit.ac.in email address.' });
-    }
-
-    const existing = await User.findOne({ email });
-    if (existing) {
-      return res.status(409).json({ message: 'User already exists' });
-    }
-
-    const passwordHash = await bcrypt.hash(password, 10);
-    const user = await User.create({
-      name,
-      email,
-      passwordHash,
-      role: 'STUDENT'
-    });
-
-    const token = jwt.sign({ id: user._id, role: user.role }, JWT_SECRET, { expiresIn: '7d' });
-    setTokenCookie(res, token);
-
-    return res.status(201).json(sanitizeUser(user));
-  } catch (error) {
-    console.error('Register error:', error);
-    res.status(500).json({ message: 'Failed to register user' });
-  }
-});
-
 router.post('/google', async (req, res) => {
   try {
+    // Without a client ID, tokens issued to any other app would be accepted.
+    if (!GOOGLE_CLIENT_ID) {
+      return res.status(503).json({ message: 'Google sign-in is not set up.' });
+    }
+
     const { token } = req.body;
     if (!token) {
       return res.status(400).json({ message: 'Token required' });
@@ -93,7 +64,7 @@ router.post('/google', async (req, res) => {
 
     const { email, name, sub: googleId } = payload;
 
-    if (!RNSIT_EMAIL_REGEX.test(email)) {
+    if (!payload.email_verified || !RNSIT_EMAIL_REGEX.test(email)) {
       return res.status(403).json({ message: 'Only @rnsit.ac.in emails are allowed.' });
     }
 
@@ -120,7 +91,7 @@ router.post('/google', async (req, res) => {
   }
 });
 
-router.post('/login', async (req, res) => {
+router.post('/login', authLimiter, async (req, res) => {
   try {
     const { email, password, isAdmin } = req.body;
     if (!email || !password) {
@@ -128,13 +99,7 @@ router.post('/login', async (req, res) => {
     }
 
     if (isAdmin || email === ADMIN_EMAIL) {
-      if (email === ADMIN_EMAIL && password === ADMIN_PASSWORD) {
-        const adminUser = {
-          id: 'admin',
-          name: 'Administrator',
-          email: ADMIN_EMAIL,
-          role: 'ADMIN'
-        };
+      if (ADMIN_PASSWORD && email === ADMIN_EMAIL && password === ADMIN_PASSWORD) {
         const token = jwt.sign({ id: 'admin', role: 'ADMIN' }, JWT_SECRET, { expiresIn: '7d' });
         setTokenCookie(res, token);
         return res.json(adminUser);
@@ -167,44 +132,18 @@ router.post('/logout', (req, res) => {
   res.json({ message: 'Logged out successfully' });
 });
 
-router.get('/verify', async (req, res) => {
-  try {
-    const token = req.cookies.token;
-    if (!token) {
-      return res.status(401).json({ message: 'No token provided' });
-    }
-
-    const decoded = jwt.verify(token, JWT_SECRET);
-
-    if (decoded.role === 'ADMIN') {
-      return res.json({
-        id: 'admin',
-        name: 'Administrator',
-        email: ADMIN_EMAIL,
-        role: 'ADMIN'
-      });
-    }
-
-    const user = await User.findById(decoded.id);
-    if (!user) {
-      return res.status(401).json({ message: 'User not found' });
-    }
-
-    res.json(sanitizeUser(user));
-  } catch (error) {
-    res.clearCookie('token');
-    res.status(401).json({ message: 'Invalid token' });
-  }
+router.get('/verify', requireAuth, (req, res) => {
+  res.json(req.user);
 });
 
-router.post('/change-password', async (req, res) => {
+router.post('/change-password', requireAuth, authLimiter, async (req, res) => {
   try {
-    const { email, oldPassword, newPassword } = req.body;
-    if (!email || !oldPassword || !newPassword) {
+    const { oldPassword, newPassword } = req.body;
+    if (!oldPassword || !newPassword) {
       return res.status(400).json({ message: 'Missing required fields' });
     }
 
-    const user = await User.findOne({ email });
+    const user = await User.findOne({ email: req.user.email });
     if (!user) {
       return res.status(404).json({ message: 'User not found' });
     }
@@ -225,13 +164,10 @@ router.post('/change-password', async (req, res) => {
 });
 
 
-import { TempUser } from '../models/TempUser.js';
-import { sendOtpEmail } from '../utils/email.js';
-
 // --- OTP Registration Flow ---
 
 // Step 1: Initialize Signup (Validate inputs, check duplicates, send OTP)
-router.post('/signup-init', async (req, res) => {
+router.post('/signup-init', authLimiter, async (req, res) => {
   try {
     const { name, email, password } = req.body;
 
@@ -249,7 +185,7 @@ router.post('/signup-init', async (req, res) => {
     }
 
     // Generate 6-digit OTP
-    const otp = Math.floor(100000 + Math.random() * 900000).toString();
+    const otp = crypto.randomInt(100000, 1000000).toString();
     const expiresAt = new Date(Date.now() + 10 * 60 * 1000); // 10 minutes
 
     const passwordHash = await bcrypt.hash(password, 10);
@@ -261,13 +197,14 @@ router.post('/signup-init', async (req, res) => {
       { upsert: true, new: true }
     );
 
-    // Send Email
+    if (!isProduction) {
+      console.log(`DEV ONLY: OTP for ${email} is ${otp}`);
+    }
+
     const emailSent = await sendOtpEmail(email, otp);
     if (!emailSent) {
       return res.status(500).json({ message: 'Failed to send verification email.' });
     }
-
-    console.log(`DEV ONLY: OTP for ${email} is ${otp}`);
 
     res.json({ message: 'OTP sent successfully. Please check your email.' });
   } catch (error) {
@@ -277,7 +214,7 @@ router.post('/signup-init', async (req, res) => {
 });
 
 // Step 2: Complete Signup (Verify OTP, create User)
-router.post('/signup-complete', async (req, res) => {
+router.post('/signup-complete', authLimiter, async (req, res) => {
   try {
     const { email, otp } = req.body;
 

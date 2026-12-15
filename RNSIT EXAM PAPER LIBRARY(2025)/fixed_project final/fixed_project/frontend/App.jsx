@@ -147,7 +147,7 @@ const App = () => {
             setDocuments(prev => [normalized, ...prev]);
         } catch (error) {
             console.error(error);
-            alert("Failed to upload document. Please try again.");
+            alert(error.message || "Failed to upload document. Please try again.");
         }
     };
 
@@ -158,7 +158,7 @@ const App = () => {
             setSelectedDocs(prev => prev.filter(d => d.id !== id));
         } catch (error) {
             console.error(error);
-            alert("Failed to delete document.");
+            alert(error.message || "Failed to delete document.");
         }
     };
 

@@ -177,7 +177,9 @@ export const Auth = ({ onLogin }) => {
 
     React.useEffect(() => {
         /* global google */
-        if (window.google && !isAdmin && mode === 'LOGIN') {
+        if (isAdmin || mode !== 'LOGIN') return;
+
+        const renderGoogleButton = () => {
             try {
                 window.google.accounts.id.initialize({
                     client_id: import.meta.env.VITE_GOOGLE_CLIENT_ID || '',
@@ -190,7 +192,16 @@ export const Auth = ({ onLogin }) => {
             } catch (e) {
                 console.error("Google Auth Error:", e);
             }
+        };
+
+        // Google's script loads separately and may not be ready yet.
+        if (window.google) {
+            renderGoogleButton();
+            return;
         }
+        const script = document.querySelector('script[src*="accounts.google.com/gsi/client"]');
+        script?.addEventListener('load', renderGoogleButton);
+        return () => script?.removeEventListener('load', renderGoogleButton);
     }, [isAdmin, mode]);
 
     return (

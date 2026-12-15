@@ -1,13 +1,11 @@
 import express from 'express';
 import { Document } from '../models/Document.js';
-import { getGeminiClient, fileToGenerativePart, getFileManager } from '../utils/geminiClient.js';
-import fs from 'fs';
-import path from 'path';
-import { createRequire } from 'module';
-const require = createRequire(import.meta.url);
-const pdf = require('pdf-parse');
+import { getGeminiClient, getFileManager } from '../utils/geminiClient.js';
+import { requireAuth } from '../middleware/auth.js';
+import { GEMINI_MODEL } from '../config/env.js';
 
 const router = express.Router();
+router.use(requireAuth);
 
 const cleanAndParseJSON = (text) => {
   if (!text) return [];
@@ -34,8 +32,7 @@ router.post('/repeats', async (req, res) => {
     }
 
     const client = getGeminiClient();
-    // Using 'gemini-2.5-flash-lite' due to 503 errors on latest lite
-    const model = client.getGenerativeModel({ model: 'gemini-2.5-flash-lite' });
+    const model = client.getGenerativeModel({ model: GEMINI_MODEL });
 
     const parts = [
       {
@@ -51,19 +48,13 @@ router.post('/repeats', async (req, res) => {
       }
     ];
 
-    const tempPaths = [];
     const uploadedFiles = [];
     const fileManager = getFileManager();
 
     for (const doc of docs) {
-      const tempPath = path.join(process.cwd(), `temp_repeats_${doc._id}_${doc.fileName}`);
-      fs.writeFileSync(tempPath, doc.fileData);
-      tempPaths.push(tempPath);
-
       const mimeType = doc.fileMimeType || "application/pdf";
       const sanitizedDisplayName = doc.fileName.replace(/[^a-zA-Z0-9_]/g, '_');
-      console.log(`Uploading file for repeats: path=${tempPath}, size=${fs.statSync(tempPath).size}, mimeType=${mimeType}, displayName=${sanitizedDisplayName}`);
-      const uploadResponse = await fileManager.uploadFile(tempPath, { mimeType, displayName: sanitizedDisplayName });
+      const uploadResponse = await fileManager.uploadFile(doc.fileData, { mimeType, displayName: sanitizedDisplayName });
       uploadedFiles.push(uploadResponse.file);
 
       parts.push({ text: `--- DOCUMENT: ${doc.fileName} ---` });
@@ -74,10 +65,6 @@ router.post('/repeats', async (req, res) => {
       contents: [{ role: 'user', parts }]
     });
 
-    // Cleanup temp files
-    for (const p of tempPaths) {
-      if (fs.existsSync(p)) fs.unlinkSync(p);
-    }
     // Cleanup remote files
     for (const f of uploadedFiles) {
       try { await fileManager.deleteFile(f.name); } catch (e) { console.error("Failed to delete remote file:", e); }
@@ -113,13 +100,8 @@ router.post('/solve', async (req, res) => {
     const doc = await Document.findById(documentId);
     if (!doc) return res.status(404).json({ message: 'Document not found' });
 
-    // Create temp file for Gemini upload
-    const tempPath = path.join(process.cwd(), `temp_solve_${doc._id}_${doc.fileName}`);
-    fs.writeFileSync(tempPath, doc.fileData);
-
     const client = getGeminiClient();
-    // Using 'gemini-2.5-flash-lite' for solving
-    const model = client.getGenerativeModel({ model: 'gemini-2.5-flash-lite' });
+    const model = client.getGenerativeModel({ model: GEMINI_MODEL });
 
     const prompt = `
       Analyze the attached exam paper document (which may be scanned/handwritten).
@@ -194,8 +176,7 @@ router.post('/solve', async (req, res) => {
     const fileManager = getFileManager();
     const mimeType = doc.fileMimeType || "application/pdf";
     const sanitizedDisplayName = doc.fileName.replace(/[^a-zA-Z0-9_]/g, '_');
-    console.log(`Uploading file for solve: path=${tempPath}, size=${fs.statSync(tempPath).size}, mimeType=${mimeType}, displayName=${sanitizedDisplayName}`);
-    const uploadResponse = await fileManager.uploadFile(tempPath, { mimeType, displayName: sanitizedDisplayName });
+    const uploadResponse = await fileManager.uploadFile(doc.fileData, { mimeType, displayName: sanitizedDisplayName });
 
     const response = await model.generateContent({
       contents: [{
@@ -205,11 +186,6 @@ router.post('/solve', async (req, res) => {
         ]
       }]
     });
-
-    // Cleanup temp file
-    if (fs.existsSync(tempPath)) {
-      fs.unlinkSync(tempPath);
-    }
 
     // Cleanup remote file
     try {
@@ -258,8 +234,7 @@ router.post('/solutions', async (req, res) => {
 
 
     const client = getGeminiClient();
-    // Using 'gemini-2.5-flash-lite' for solutions
-    const model = client.getGenerativeModel({ model: 'gemini-2.5-flash-lite' });
+    const model = client.getGenerativeModel({ model: GEMINI_MODEL });
 
     const prompt = `
         Provide detailed, step-by-step academic solutions for the following questions.
@@ -384,8 +359,7 @@ router.post('/deep-analyze', async (req, res) => {
 
 
     const client = getGeminiClient();
-    // Using 'gemini-2.5-flash-lite' for deep analysis
-    const model = client.getGenerativeModel({ model: 'gemini-2.5-flash-lite' });
+    const model = client.getGenerativeModel({ model: GEMINI_MODEL });
 
     const parts = [
       {
@@ -424,21 +398,13 @@ router.post('/deep-analyze', async (req, res) => {
       }
     ];
 
-    const tempPaths = [];
-
-
     const uploadedFiles = [];
     const fileManager = getFileManager();
 
     for (const doc of docs) {
-      const tempPath = path.join(process.cwd(), `temp_deep_${doc._id}_${doc.fileName}`);
-      fs.writeFileSync(tempPath, doc.fileData);
-      tempPaths.push(tempPath);
-
       const mimeType = doc.fileMimeType || "application/pdf";
       const sanitizedDisplayName = doc.fileName.replace(/[^a-zA-Z0-9_]/g, '_');
-      console.log(`Uploading file for deep-analyze: path=${tempPath}, size=${fs.statSync(tempPath).size}, mimeType=${mimeType}, displayName=${sanitizedDisplayName}`);
-      const uploadResponse = await fileManager.uploadFile(tempPath, { mimeType, displayName: sanitizedDisplayName });
+      const uploadResponse = await fileManager.uploadFile(doc.fileData, { mimeType, displayName: sanitizedDisplayName });
       uploadedFiles.push(uploadResponse.file);
 
       parts.push({ text: `-- - DOCUMENT: ${doc.fileName} -- - ` });
@@ -450,10 +416,6 @@ router.post('/deep-analyze', async (req, res) => {
       generationConfig: { responseMimeType: 'application/json' }
     });
 
-    // Cleanup temp files
-    for (const p of tempPaths) {
-      if (fs.existsSync(p)) fs.unlinkSync(p);
-    }
     // Cleanup remote files
     for (const f of uploadedFiles) {
       try { await fileManager.deleteFile(f.name); } catch (e) { console.error("Failed to delete remote file:", e); }
